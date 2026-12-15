@@ -105,5 +105,7 @@ Future initConfigs(BuildContext context) async {
   await initReaderPreloadCount();
   // [patch] 后台测速并切到最快的 API / 图片源, 不阻塞启动
   autoSelectBestHosts();
+  // [patch] 后台向服务端刷新一次分流清单, 及时拿到最新可用域名
+  refreshShuntsFromServer();
   // [patch] 去除检测更新: 不再自动检查新版本, 保证当前版本持续可用
 }

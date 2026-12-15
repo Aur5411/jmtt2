@@ -28,9 +28,29 @@ class HostOptions {
   });
 
   factory HostOptions.fromJson(Map<String, dynamic> json) {
+    // [patch] 兼容多种后端键名: 分流清单的字段名在不同版本后端/异常响应里
+    // 可能不是 official/custom (例如直接返回 api_host_list/api_host_custom),
+    // 只认一对键会在字段名不一致时解析出空列表, 设置页变成「暂无可用域名」。
     return HostOptions(
-      official: _hostStrings(json["official"]),
-      custom: _hostStrings(json["custom"]),
+      official: _hostStringsAny(json, const [
+        "official",
+        "hosts",
+        "list",
+        "api_host_list",
+        "apiHostList",
+        "api_list",
+        "cdn_host_list",
+        "cdnHostList",
+        "cdn_list",
+      ]),
+      custom: _hostStringsAny(json, const [
+        "custom",
+        "customs",
+        "api_host_custom",
+        "apiHostCustom",
+        "cdn_host_custom",
+        "cdnHostCustom",
+      ]),
     );
   }
 
@@ -49,11 +69,15 @@ class HostOptions {
 }
 
 List<String> _hostStrings(dynamic value) {
-  if (value is! List) {
-    return const [];
+  final raw = <dynamic>[];
+  if (value is List) {
+    raw.addAll(value);
+  } else if (value is String) {
+    // [patch] 后端也可能返回逗号/空白分隔的字符串, 统一拆成域名列表
+    raw.addAll(value.split(RegExp(r'[,\s]+')));
   }
   final hosts = <String>[];
-  for (final item in value) {
+  for (final item in raw) {
     // [patch] 逐项跳过 null/空串: 直接 "$item" 会把 null 变成字符串 "null",
     // 拼出的 https://null 会在测速时白白多一次失败请求
     if (item == null) {
@@ -62,6 +86,19 @@ List<String> _hostStrings(dynamic value) {
     final host = "$item".trim();
     if (host.isNotEmpty) {
       hosts.add(host);
+    }
+  }
+  return hosts;
+}
+
+List<String> _hostStringsAny(Map<String, dynamic> json, List<String> keys) {
+  final seen = <String>{};
+  final hosts = <String>[];
+  for (final key in keys) {
+    for (final host in _hostStrings(json[key])) {
+      if (seen.add(host)) {
+        hosts.add(host);
+      }
     }
   }
   return hosts;
@@ -86,13 +123,22 @@ class UpdateShuntsResult {
   });
 
   factory UpdateShuntsResult.fromJson(Map<String, dynamic> json) {
+    // [patch] 容错解析: 后端字段缺失/改名时不再一律判定为失败并显示空原因
+    final apiHost = _firstText(json, const ["api_host", "apiHost", "host"]);
+    final cdnHost = _firstText(json, const ["cdn_host", "cdnHost", "img_host"]);
+    final apiError = _firstText(json, const ["api_error", "apiError"]);
+    final cdnError = _firstText(json, const ["cdn_error", "cdnError"]);
+    final apiOk = _firstBool(json, const ["api_ok", "apiOk"]) ??
+        (apiHost.isNotEmpty && apiError.isEmpty);
+    final cdnOk = _firstBool(json, const ["cdn_ok", "cdnOk"]) ??
+        (cdnHost.isNotEmpty && cdnError.isEmpty);
     return UpdateShuntsResult(
-      apiOk: json["api_ok"] == true,
-      cdnOk: json["cdn_ok"] == true,
-      apiError: "${json["api_error"] ?? ""}",
-      cdnError: "${json["cdn_error"] ?? ""}",
-      apiHost: "${json["api_host"] ?? ""}",
-      cdnHost: "${json["cdn_host"] ?? ""}",
+      apiOk: apiOk,
+      cdnOk: cdnOk,
+      apiError: apiError,
+      cdnError: cdnError,
+      apiHost: apiHost,
+      cdnHost: cdnHost,
     );
   }
 
@@ -101,6 +147,42 @@ class UpdateShuntsResult {
     final cdn = cdnOk ? "图片分流已更新" : "图片分流更新失败：$cdnError";
     return "$api, $cdn";
   }
+}
+
+String _firstText(Map<String, dynamic> json, List<String> keys) {
+  for (final key in keys) {
+    final value = json[key];
+    if (value == null) {
+      continue;
+    }
+    final text = "$value".trim();
+    if (text.isNotEmpty) {
+      return text;
+    }
+  }
+  return "";
+}
+
+bool? _firstBool(Map<String, dynamic> json, List<String> keys) {
+  for (final key in keys) {
+    final value = json[key];
+    if (value is bool) {
+      return value;
+    }
+    if (value is num) {
+      return value != 0;
+    }
+    if (value is String) {
+      final text = value.trim().toLowerCase();
+      if (text == "true" || text == "1") {
+        return true;
+      }
+      if (text == "false" || text == "0") {
+        return false;
+      }
+    }
+  }
+  return null;
 }
 
 class Methods {

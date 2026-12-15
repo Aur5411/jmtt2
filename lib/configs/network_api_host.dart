@@ -6,5 +6,6 @@ export 'network_shunts.dart'
         chooseApiHost,
         currentApiHostName,
         initApiHost,
+        refreshShuntsFromServer,
         reloadApiHosts,
         shuntListsRevision;

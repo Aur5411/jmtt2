@@ -20,13 +20,18 @@ String get currentApiHostName => _apiHost;
 
 String get currentCdnHostName => _cdnHost;
 
-/// [patch] 兜底候选: 仅在 Rust 侧 load_*_host_options 不可用(旧版后端)时使用,
-/// 内容与内置的官方域名保持一致
+/// [patch] 兜底候选: 仅在 Rust 侧 load_*_host_options 不可用/返回空列表时使用,
+/// 内容为当前实测可用的官方域名 (2026-12-16 网络实测, /chapter?id=1020687 解密后
+/// 均返回 344 张图): cdnutc.me 0.8s / cdngwc.net 1.8s / cdngwc.cc 5.3s /
+/// cdnhth.net 6.9s / cdnbea.net 7.7s / cdngwc.club 9.2s。
+/// www.cdnbtd.cc 已知返回空 images、www.cdnutc.cc 持续超时, 均不放进兜底列表。
 const List<String> _fallbackApiHosts = [
-  "www.cdnutc.cc",
+  "www.cdnutc.me",
   "www.cdngwc.net",
+  "www.cdnhth.net",
+  "www.cdngwc.cc",
+  "www.cdnbea.net",
   "www.cdngwc.club",
-  "www.cdnbtd.cc",
 ];
 
 /// [patch] 已知「能连通但章节图片列表为空」的 API 域名, 自动选源和阅读页换源都会跳过它。
@@ -43,40 +48,76 @@ const Set<String> _badApiHosts = <String>{
   "www.cdnbtd.cc",
 };
 
+/// [patch] 兜底图片分流候选: 2026-12-16 实测 /media/photos/1020687/00001.webp
+/// 全部返回 200 且为合法 WEBP (41988 字节), 按实测延迟从快到慢排列
 const List<String> _fallbackCdnHosts = [
   "cdn-msp.jmdanjonproxy.vip",
-  "cdn-msp2.jmdanjonproxy.vip",
-  "cdn-msp3.jmdanjonproxy.vip",
-  "cdn-msp12.jmdanjonproxy.xyz",
-  "cdn-msp.jmapiproxy1.cc",
-  "cdn-msp.jmapiproxy3.cc",
-  "cdn-msp2.jmapiproxy1.cc",
-  "cdn-msp2.jmapiproxy3.cc",
   "cdn-msp3.jmapiproxy3.cc",
+  "cdn-msp12.jmdanjonproxy.xyz",
+  "cdn-msp3.jmdanjonproxy.vip",
+  "cdn-msp.jmapiproxy2.cc",
+  "cdn-msp.jmdanjonproxy.xyz",
+  "cdn-msp2.jmdanjonproxy.vip",
+  "cdn-msp3.jmapiproxy2.cc",
+  "cdn-msp2.jmapiproxy1.cc",
+  "cdn-msp.jmapiproxy3.cc",
+  "tencent.jmdanjonproxy.xyz",
+  "cdn-msp2.comic18j-fufi.com",
+  "cdn-msp.jmapinodeudzn.net",
+  "cdn-msp2.jmapiproxy2.cc",
+  "cdn-msp2.jmapiproxy3.cc",
+  "cdn-msp3.jmapiproxy1.cc",
+  "cdn-msp.jmapiproxy1.cc",
+  "cdn-msp2.jmapinodeudzn.net",
+  "cdn-msp3.jmapinodeudzn.net",
 ];
 
 Future<void> initApiHost() async {
   await reloadApiHosts();
   // [patch] 已保存的 API 域名如果是已知「章节图片为空」的域名 (例如老版本测速
-  // 选中了 www.cdnbtd.cc), 启动时直接换掉, 避免用户点开章节才发现没内容
-  if (isBadApiHost(_apiHost)) {
-    try {
-      final candidates = await otherApiHostCandidates();
-      if (candidates.isNotEmpty) {
-        final target = candidates.first;
-        debugPrient("当前 API 域名(${_apiHost})章节图片为空, 启动时自动切换到 $target");
-        await methods.saveApiHost(target);
-        _apiHost = target;
-        shuntListsRevision.value++;
-      }
-    } catch (e) {
-      debugPrient("启动时替换空图片 API 域名失败: $e");
+  // 选中了 www.cdnbtd.cc), 或不在候选列表里, 启动时直接换掉, 避免用户点开章节才发现没内容
+  try {
+    final options = await _loadApiHostOptions();
+    final visible = options.visible;
+    if (_apiHost.isNotEmpty &&
+        visible.contains(_apiHost) &&
+        !isBadApiHost(_apiHost)) {
+      return;
     }
+    final target = visible.firstWhere(
+      (e) => !isBadApiHost(e),
+      orElse: () => "",
+    );
+    if (target.isNotEmpty && target != _apiHost) {
+      debugPrient("当前 API 域名(${_apiHost})不可用, 启动时自动切换到 $target");
+      await methods.saveApiHost(target);
+      _apiHost = target;
+      shuntListsRevision.value++;
+    }
+  } catch (e) {
+    debugPrient("启动时替换 API 域名失败: $e");
   }
 }
 
 Future<void> initCdnHost() async {
   await reloadCdnHosts();
+  // [patch] 已保存的图片域名如果不在候选列表里 (旧域名失效/被官方换掉), 启动时换到第一个候选
+  try {
+    final options = await _loadCdnHostOptions();
+    final visible = options.visible;
+    if (_cdnHost.isNotEmpty && visible.contains(_cdnHost)) {
+      return;
+    }
+    if (visible.isNotEmpty && visible.first != _cdnHost) {
+      final target = visible.first;
+      debugPrient("当前图片域名(${_cdnHost})不在候选列表, 启动时自动切换到 $target");
+      await methods.saveCdnHost(target);
+      _cdnHost = target;
+      shuntListsRevision.value++;
+    }
+  } catch (e) {
+    debugPrient("启动时替换图片域名失败: $e");
+  }
 }
 
 Future<void> reloadApiHosts() async {
@@ -105,15 +146,77 @@ Future<void> refreshShuntLists() async {
 /// [patch] 给定域名是否是已知「章节图片为空」的 API 域名
 bool isBadApiHost(String host) => _badApiHosts.contains(host.trim());
 
+List<String> _mergeHosts(Iterable<String> hosts) {
+  final seen = <String>{};
+  final result = <String>[];
+  for (final raw in hosts) {
+    final host = raw.trim();
+    if (host.isNotEmpty && seen.add(host)) {
+      result.add(host);
+    }
+  }
+  return result;
+}
+
+/// [patch] 读取 Rust 下发候选并与兜底列表合并: 后端字段名不匹配/列表为空/调用失败时
+/// 仍能让设置页与自动选源有可选域名, 不再出现空白对话框或直接选不到源
+Future<HostOptions> _loadApiHostOptions() async {
+  HostOptions options;
+  try {
+    options = await methods
+        .loadApiHostOptions()
+        .timeout(const Duration(seconds: 4));
+  } catch (e) {
+    debugPrient("loadApiHostOptions failed: $e");
+    options = const HostOptions(official: [], custom: []);
+  }
+  final official = _mergeHosts([...options.official, ..._fallbackApiHosts])
+      .where((host) => !isBadApiHost(host))
+      .toList();
+  return HostOptions(
+    official: official,
+    custom: options.custom,
+  );
+}
+
+Future<HostOptions> _loadCdnHostOptions() async {
+  HostOptions options;
+  try {
+    options =
+        await methods.loadCdnHostOptions().timeout(const Duration(seconds: 4));
+  } catch (e) {
+    debugPrient("loadCdnHostOptions failed: $e");
+    options = const HostOptions(official: [], custom: []);
+  }
+  final official = _mergeHosts([...options.official, ..._fallbackCdnHosts]);
+  return HostOptions(
+    official: official,
+    custom: options.custom,
+  );
+}
+
+/// [patch] 启动后在后台刷新一次分流清单: 服务端下发的可用域名会随时间变化
+/// (例如 2026-12 官方可用 API 分流包含 www.cdnhth.net, 旧版内置表里没有它)
+Future<void> refreshShuntsFromServer() async {
+  try {
+    final result = await methods.updateShunts();
+    await refreshShuntLists();
+    if (!result.apiOk && !result.cdnOk) {
+      debugPrient("update shunts 未成功: ${result.message}");
+    }
+  } catch (e) {
+    debugPrient("update shunts failed: $e");
+  }
+}
+
 /// [patch] 阅读页遇到空 images 时用来换源: 返回除当前域名外的其它候选 API 域名,
 /// 优先剔除已知空图片域名
 Future<List<String>> otherApiHostCandidates() async {
-  List<String> candidates;
+  List<String> candidates = <String>[];
   try {
-    candidates = (await methods.loadApiHostOptions()).visible;
+    candidates = (await _loadApiHostOptions()).visible;
   } catch (e) {
     debugPrient("load host options failed: $e");
-    candidates = <String>[];
   }
   if (candidates.isEmpty) {
     candidates = _fallbackApiHosts;
@@ -134,7 +237,7 @@ Future<List<String>> otherApiHostCandidates() async {
 Future<void> autoSelectBestHosts() async {
   await Future.wait([
     _autoSelectBest(
-      load: methods.loadApiHostOptions,
+      load: _loadApiHostOptions,
       ping: methods.ping,
       save: methods.saveApiHost,
       fallback: _fallbackApiHosts,
@@ -144,7 +247,7 @@ Future<void> autoSelectBestHosts() async {
       exclude: _badApiHosts,
     ),
     _autoSelectBest(
-      load: methods.loadCdnHostOptions,
+      load: _loadCdnHostOptions,
       ping: methods.pingCdn,
       save: methods.saveCdnHost,
       fallback: _fallbackCdnHosts,
@@ -212,7 +315,7 @@ Future<void> chooseApiHost(BuildContext context) async {
     context: context,
     title: "API分流",
     manualTitle: "自定义 API 域名",
-    load: methods.loadApiHostOptions,
+    load: _loadApiHostOptions,
     ping: methods.ping,
     addCustom: methods.addApiHostCustom,
     removeCustom: methods.removeApiHostCustom,
@@ -228,7 +331,7 @@ Future<void> chooseCdnHost(BuildContext context) async {
     context: context,
     title: "图片分流",
     manualTitle: "自定义图片域名",
-    load: methods.loadCdnHostOptions,
+    load: _loadCdnHostOptions,
     ping: methods.pingCdn,
     addCustom: methods.addCdnHostCustom,
     removeCustom: methods.removeCdnHostCustom,
@@ -415,7 +518,7 @@ class _HostDialogState extends State<_HostDialog> {
       if (!mounted) {
         return;
       }
-      Navigator.of(context).pop(saved);
+      Navigator.of(context).pop(saved.isNotEmpty ? saved : host);
     } catch (error) {
       if (!mounted) {
         return;
@@ -494,6 +597,22 @@ class _HostDialogState extends State<_HostDialog> {
   }
 }
 
+/// [patch] 规范化用户手输域名: 去掉 http(s):// 前缀与尾部路径,
+/// 允许直接粘贴 "http://www.cdnhth.net/" 这种形式 (后端只接受裸域名)
+String _normalizeHost(String value) {
+  var host = value.trim();
+  if (host.startsWith("https://")) {
+    host = host.substring(8);
+  } else if (host.startsWith("http://")) {
+    host = host.substring(7);
+  }
+  final slash = host.indexOf('/');
+  if (slash >= 0) {
+    host = host.substring(0, slash);
+  }
+  return host.trim().toLowerCase();
+}
+
 Future<String?> _inputHost(BuildContext context, String title) async {
   final controller = TextEditingController();
   final result = await showDialog<String>(
@@ -522,10 +641,14 @@ Future<String?> _inputHost(BuildContext context, String title) async {
     },
   );
   controller.dispose();
-  if (result == null || result.isEmpty) {
+  if (result == null) {
     return null;
   }
-  return result;
+  final host = _normalizeHost(result);
+  if (host.isEmpty) {
+    return null;
+  }
+  return host;
 }
 
 class _HostOptionRow extends StatelessWidget {

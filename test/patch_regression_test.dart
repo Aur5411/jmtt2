@@ -115,6 +115,43 @@ void main() {
     });
   });
 
+  group('登录: 账号信息 / 登录状态容错', () {
+    test('SelfInfo.fromJson 容忍 "123.0" 形式的字符串数字与缺失字段', () {
+      final info = SelfInfo.fromJson(<String, dynamic>{
+        'uid': '123.0',
+        'username': 'u',
+        'coin': '456.0',
+        'expPercent': '0.5',
+      });
+      expect(info.uid, 123); // double.tryParse 回退
+      expect(info.coin, 456);
+      expect(info.username, 'u');
+      expect(info.expPercent, 0.5);
+      expect(info.albumFavorites, 0);
+    });
+
+    test('PreLoginResponse.fromJson 缺字段按未登录处理, self_info 脏数据不抛', () {
+      final r = PreLoginResponse.fromJson(<String, dynamic>{
+        'pre_login': '1',
+        'self_info': 'not-a-map',
+      });
+      expect(r.preSet, isFalse);
+      expect(r.preLogin, isTrue);
+      expect(r.selfInfo, isNull);
+    });
+
+    test('PreLoginResponse.fromJson 带完整 self_info 时能解析出 uid', () {
+      final r = PreLoginResponse.fromJson(<String, dynamic>{
+        'pre_login': true,
+        'self_info': <String, dynamic>{'uid': 42, 'username': 'me'},
+      });
+      expect(r.preLogin, isTrue);
+      expect(r.selfInfo, isNotNull);
+      expect(r.selfInfo!.uid, 42);
+      expect(r.selfInfo!.username, 'me');
+    });
+  });
+
   group('分流: HostOptions / UpdateShuntsResult', () {
     test('HostOptions.visible 去重并保持 official 在前', () {
       const options = HostOptions(
@@ -128,7 +165,7 @@ void main() {
 
     test('HostOptions.fromJson 容忍字段缺失与非列表值', () {
       final options = HostOptions.fromJson(<String, dynamic>{
-        'official': 'not-a-list',
+        'official': 12345,
         'custom': <dynamic>['  x.com  ', null, ''],
       });
       expect(options.official, isEmpty);
@@ -148,6 +185,50 @@ void main() {
         'cdn_ok': true,
       });
       expect(fail.message, 'API 分流更新失败：timeout, 图片分流已更新');
+    });
+
+    test('HostOptions.fromJson 兼容候选域名的多种键名', () {
+      final options = HostOptions.fromJson(<String, dynamic>{
+        'api_host_list': 'www.cdnutc.me, www.cdnhth.net',
+        'api_host_custom': <dynamic>['m.example.com'],
+      });
+      expect(options.official, ['www.cdnutc.me', 'www.cdnhth.net']);
+      expect(options.custom, ['m.example.com']);
+      expect(options.visible, ['www.cdnutc.me', 'www.cdnhth.net', 'm.example.com']);
+    });
+
+    test('HostOptions.fromJson 兼容 cdn 键名与字符串形式', () {
+      final options = HostOptions.fromJson(<String, dynamic>{
+        'cdn_host_list': ['cdn-msp.jmdanjonproxy.vip'],
+        'cdn_host_custom': 'c1.example.com c2.example.com',
+      });
+      expect(options.official, ['cdn-msp.jmdanjonproxy.vip']);
+      expect(options.custom, ['c1.example.com', 'c2.example.com']);
+    });
+
+    test('HostOptions.fromJson 全部字段缺失时返回空列表', () {
+      final options = HostOptions.fromJson(<String, dynamic>{});
+      expect(options.official, isEmpty);
+      expect(options.custom, isEmpty);
+      expect(options.visible, isEmpty);
+    });
+
+    test('UpdateShuntsResult.fromJson 兼容别名键与缺失布尔', () {
+      final r = UpdateShuntsResult.fromJson(<String, dynamic>{
+        'api_host': 'www.cdnhth.net',
+        'cdn_host': 'cdn-msp.jmdanjonproxy.vip',
+      });
+      expect(r.apiOk, isTrue);
+      expect(r.cdnOk, isTrue);
+      expect(r.apiHost, 'www.cdnhth.net');
+      expect(r.cdnHost, 'cdn-msp.jmdanjonproxy.vip');
+    });
+
+    test('UpdateShuntsResult.fromJson 缺字段时不抛异常', () {
+      final r = UpdateShuntsResult.fromJson(<String, dynamic>{});
+      expect(r.apiOk, isFalse);
+      expect(r.cdnOk, isFalse);
+      expect(r.message, contains('失败'));
     });
   });
 }

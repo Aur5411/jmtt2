@@ -52,7 +52,11 @@ int _asInt(dynamic value, [int fallback = 0]) {
   if (value == null) {
     return fallback;
   }
-  return int.tryParse("$value") ?? fallback;
+  // [patch] 账号解析容错: 服务端会把整数下发成 "1.0" 这类小数串,
+  // 只做 int.tryParse 会得到 null 并退化成 0, 导致账号信息解析异常
+  return int.tryParse("$value") ??
+      double.tryParse("$value")?.toInt() ??
+      fallback;
 }
 
 int? _asIntOrNull(dynamic value) {
@@ -65,7 +69,7 @@ int? _asIntOrNull(dynamic value) {
   if (value is num) {
     return value.toInt();
   }
-  return int.tryParse("$value");
+  return int.tryParse("$value") ?? double.tryParse("$value")?.toInt();
 }
 
 String _asString(dynamic value, [String fallback = ""]) {
