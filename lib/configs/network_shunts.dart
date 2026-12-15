@@ -21,7 +21,7 @@ String get currentApiHostName => _apiHost;
 String get currentCdnHostName => _cdnHost;
 
 /// [patch] 兜底候选: 仅在 Rust 侧 load_*_host_options 不可用(旧版后端)时使用,
-/// 内容与上游 librust.so 内置的官方域名保持一致
+/// 内容与内置的官方域名保持一致
 const List<String> _fallbackApiHosts = [
   "www.cdnutc.cc",
   "www.cdngwc.net",
